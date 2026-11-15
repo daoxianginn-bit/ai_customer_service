@@ -37,6 +37,12 @@ class Builder implements PromiseLike<any> {
   lte(k: string, v: any) { this.filters.push((r) => r[k] <= v); return this; }
   ilike(k: string, v: string) { const needle = v.replace(/%/g, '').toLowerCase(); this.filters.push((r) => String(r[k] ?? '').toLowerCase().includes(needle)); return this; }
   or(_expr: string) { return this; }
+  // 只支援程式裡實際用到的兩種：not('id', 'in', '(a,b)')、not('x', 'is', null)
+  not(k: string, op: string, v: any) {
+    if (op === 'in') { const vs = String(v).replace(/^\(|\)$/g, '').split(',').filter(Boolean); this.filters.push((r) => !vs.includes(r[k])); }
+    else if (op === 'is') this.filters.push((r) => (r[k] ?? null) !== v);
+    return this;
+  }
   order(k: string, opts?: { ascending?: boolean }) { this.orderKey = k; this.orderAsc = opts?.ascending !== false; return this; }
   limit(n: number) { this.limitN = n; return this; }
   range(a: number, b: number) { this.limitN = b - a + 1; return this; }

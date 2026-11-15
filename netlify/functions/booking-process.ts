@@ -7,6 +7,7 @@ import { requirePermission } from '../../src/lib/requireRole';
 import { notifyPaymentStaff, resendLaundrySheet } from './scheduled-tasks-run';
 import { BALANCE_PAID_STATUSES } from '../../src/lib/bookingStatus';
 import { isLineUserId, lineErrorDetail } from '../../src/lib/lineErrors';
+import { withAiReplyLabel } from '../../src/lib/aiReplyLabel';
 import {
   extraChargeCode, isBlankExtraChargeInput, nextExtraChargeLetters, remainingExtraChargeSlots, validateExtraChargeInput, type ExtraChargeInput,
 } from '../../src/lib/extraCharges';
@@ -268,7 +269,8 @@ const rawHandler: Handler = async (event) => {
       const channel = await fetchChannel(ctx.channelId);
       if (!channel?.channel_access_token) return { statusCode: 500, body: JSON.stringify({ error: '找不到客戶用官方帳號的憑證，請至串接管理確認' }) };
 
-      const text = mergeTemplate(template, ctx.fields);
+      // 系統範本發出的通知，跟其他自動訊息一樣加自動回覆標籤（<AI客服>）
+      const text = withAiReplyLabel(mergeTemplate(template, ctx.fields), ctx.settings);
       const client = new Client({ channelAccessToken: channel.channel_access_token, channelSecret: channel.channel_secret });
       try {
         await client.pushMessage(ctx.booking.line_user_id, { type: 'text', text });

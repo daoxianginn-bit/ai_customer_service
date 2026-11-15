@@ -7,6 +7,7 @@ import { LineChannel } from '../../src/lib/lineChannels';
 import { computeBalanceDue } from '../../src/lib/extraCharges';
 import { withErrorLogging } from '../../src/lib/operationLog';
 import { requirePermission } from '../../src/lib/requireRole';
+import { withAiReplyLabel } from '../../src/lib/aiReplyLabel';
 
 // ========================================================================
 // 客製訊息發送（客製訊息發送頁）專用 function：
@@ -133,7 +134,8 @@ const rawHandler: Handler = async (event) => {
       // 發訊息跟改訂單狀態是兩件事，故意不放在同一個動作裡——要改狀態一律回訂單管理頁做。
       const results: { lineUserId: string; ok: boolean; error?: string }[] = [];
       for (const r of recipients) {
-        const message = mergeTemplate(template, r.fields || {});
+        // 群發是範本訊息，加自動回覆標籤（<AI客服>）；下面 reply（客服工作台真人單人回覆）不加
+        const message = withAiReplyLabel(mergeTemplate(template, r.fields || {}), settings);
         try {
           await lineClient.pushMessage(r.lineUserId, { type: 'text', text: message });
           results.push({ lineUserId: r.lineUserId, ok: true });

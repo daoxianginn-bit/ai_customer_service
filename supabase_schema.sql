@@ -488,6 +488,12 @@ ALTER TABLE public.settings ADD COLUMN IF NOT EXISTS handover_notification_group
 -- 用途相反，兩者互相獨立。
 ALTER TABLE public.settings ADD COLUMN IF NOT EXISTS ai_ignore_keywords TEXT DEFAULT '';
 
+-- 自動回覆標籤：系統自動發給客人的 LINE 訊息（AI 問答、訂房流程、系統提示、排程與範本推播）
+-- 第一行加上這段文字，讓客人分得出是機器人還是真人在回。客服工作台的真人回覆不加。
+-- 後台「AI 引擎 → 自動回覆標籤」可關閉或改字；文字清空也等於不加。
+ALTER TABLE public.settings ADD COLUMN IF NOT EXISTS ai_reply_label_enabled BOOLEAN NOT NULL DEFAULT true;
+ALTER TABLE public.settings ADD COLUMN IF NOT EXISTS ai_reply_label TEXT NOT NULL DEFAULT '<AI客服>';
+
 -- LINE 群組（機器人被邀進去的群組聊天，例如內部用來接收推播通知的群組），
 -- 跟上面的 notification_recipient_groups（本系統自訂的收件人名單）是完全不同的兩件事——
 -- 這裡存的是「LINE 平台本身的群組」，group_id 是 LINE 那邊的群組識別碼。

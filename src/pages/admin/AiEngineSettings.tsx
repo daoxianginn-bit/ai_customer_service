@@ -8,6 +8,7 @@ import { useSettings } from '../../lib/useSettings';
 import SettingsShell, { SettingsSection } from '../../components/ui-mui/SettingsShell';
 import SecretField from '../../components/ui-mui/SecretField';
 import KeywordRulesField from '../../components/ui-mui/KeywordRulesField';
+import { aiReplyLabel, withAiReplyLabel, DEFAULT_AI_REPLY_LABEL } from '../../lib/aiReplyLabel';
 
 // ========================================================================
 // AI 引擎（V2 §66–67）：供應商 → 模型與金鑰 → 該供應商專屬參數 → 系統指令 → 忽略關鍵字。
@@ -64,6 +65,26 @@ export default function AiEngineSettings() {
           control={<Switch checked={!!settings.is_ai_enabled} onChange={(e) => setField('is_ai_enabled', e.target.checked)} />}
           label={<Typography fontWeight={500}>{settings.is_ai_enabled ? 'AI 回覆啟用中' : 'AI 回覆已停用'}</Typography>}
         />
+      </SettingsSection>
+
+      <SettingsSection title="自動回覆標籤" description="系統自動發給客人的 LINE 訊息，第一行會加上這段文字，讓客人分得出是機器人在回。包含 AI 問答、訂房流程、系統提示（轉真人、處理中…），以及入住通知、候補通知、訂單處理通知、客製訊息群發；客服工作台的真人回覆不會加。設定有 30 秒快取。">
+        <Stack spacing={2}>
+          <FormControlLabel
+            control={<Switch checked={settings.ai_reply_label_enabled !== false} onChange={(e) => setField('ai_reply_label_enabled', e.target.checked)} />}
+            label={<Typography fontWeight={500}>{settings.ai_reply_label_enabled !== false ? '加上標籤' : '不加標籤'}</Typography>}
+          />
+          {settings.ai_reply_label_enabled !== false && (
+            <TextField label="標籤文字" name="ai_reply_label" value={settings.ai_reply_label ?? DEFAULT_AI_REPLY_LABEL} onChange={handleChange}
+              sx={{ maxWidth: 360 }} inputProps={{ maxLength: 30 }} placeholder={DEFAULT_AI_REPLY_LABEL}
+              helperText="清空等於不加標籤" />
+          )}
+          {aiReplyLabel(settings) && (
+            <Box sx={{ p: 1.5, borderRadius: 2, bgcolor: 'action.hover', maxWidth: 360, whiteSpace: 'pre-wrap', fontSize: 14 }}>
+              <Typography variant="caption" color="text.secondary" display="block" sx={{ mb: 0.5 }}>客人看到的樣子</Typography>
+              {withAiReplyLabel('您好，早餐時間是 7:30–9:30，地點在一樓餐廳 🙏', settings)}
+            </Box>
+          )}
+        </Stack>
       </SettingsSection>
 
       <SettingsSection title="AI 模型" description="模型名稱是自由輸入，存檔前可先「測試連線」確認供應商認得這個模型、金鑰有效。" action={

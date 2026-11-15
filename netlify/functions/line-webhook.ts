@@ -24,6 +24,8 @@ import {
 } from '../../src/lib/roomSelection';
 import { computeUsage, normalizeChangeCount } from '../../src/lib/linenCost';
 import { LineChannel, isFullServiceRole, channelRoleLabel } from '../../src/lib/lineChannels';
+import { withAiReplyLabel } from '../../src/lib/aiReplyLabel';
+import { otaPlatformLabel } from '../../src/lib/otaChannels';
 import {
   buildIntentPrompt, parseIntentResponse, classifyByRules,
   isYesAnswer, isNoAnswer, isRestartCommand, interpretBareAnswer,
@@ -93,8 +95,39 @@ interface TurnTrace {
   // 訂房流程把這句交給一般 AI 問答時，要 AI 答完補在後面的提醒（例如「報價仍在等您確認」）。
   // 放在 turn context 而不是用回傳值一路傳，是因為中間隔了三層函式。
   reminder: string | null;
+  // 這一輪在跟哪位客人對話：設了之後，送給這位客人的訊息（reply、或收件人是他的 push）與對應的
+  // 對話紀錄都會加上「自動回覆標籤」（<AI客服>）。群組事件、廠商／團隊帳號不設，推播給客服的通知
+  // 收件人不是這位客人，也不會被加到。見 withCustomerLabels。
+  customerLabel?: { settings: any; customerId: string } | null;
 }
 const turnTraceStore = new AsyncLocalStorage<TurnTrace>();
+
+// 送給「這一輪的客人」的文字加上自動回覆標籤；to 是 null 代表 reply（一定是回給傳訊息的人）。
+function labelForCustomer(text: string, to: string | null): string {
+  const c = turnTraceStore.getStore()?.customerLabel;
+  if (!c || (to !== null && to !== c.customerId)) return text;
+  return withAiReplyLabel(text, c.settings);
+}
+
+// 包一層 LINE client：replyMessage／pushMessage 送出前依這一輪的 customerLabel 加標籤。
+// 用包裝而不是改三十幾個送出點，之後新增的回覆也不會漏掉；多則訊息只加在第一則文字上。
+function withCustomerLabels(client: Client): Client {
+  const label = (messages: any, to: string | null) => {
+    const list = Array.isArray(messages) ? messages : [messages];
+    const first = list.findIndex((m: any) => m?.type === 'text' && typeof m.text === 'string');
+    if (first < 0) return messages;
+    const labeled = list.map((m: any, i: number) => (i === first ? { ...m, text: labelForCustomer(m.text, to) } : m));
+    return Array.isArray(messages) ? labeled : labeled[0];
+  };
+  return new Proxy(client, {
+    get(target, prop, receiver) {
+      if (prop === 'replyMessage') return (token: string, messages: any, ...rest: any[]) => (target.replyMessage as any)(token, label(messages, null), ...rest);
+      if (prop === 'pushMessage') return (to: string, messages: any, ...rest: any[]) => (target.pushMessage as any)(to, label(messages, to), ...rest);
+      const value = Reflect.get(target, prop, receiver);
+      return typeof value === 'function' ? value.bind(target) : value;
+    },
+  });
+}
 
 function traceStep(message: string) {
   turnTraceStore.getStore()?.steps.push(message);
@@ -150,6 +183,8 @@ function logConversation(
   source: string,
   channelId: string | null = activeChannelId
 ) {
+  // 紀錄要跟客人實際收到的一樣：送出時加了 <AI客服>，這裡也加（同一套判斷，見 labelForCustomer）
+  if (direction === 'outbound') content = labelForCustomer(content, userId);
   const row = { channel_id: channelId, line_user_id: userId, nickname, direction, content, source };
   const trace = turnTraceStore.getStore();
   if (direction === 'inbound' && trace) {
@@ -314,10 +349,10 @@ const rawHandler: Handler = async (event) => {
   if (!channel) return { statusCode: 404, body: 'LINE channel not configured' };
   activeChannelId = channel.id;
 
-  const lineClient = new Client({
+  const lineClient = withCustomerLabels(new Client({
     channelAccessToken: channel.channel_access_token,
     channelSecret: channel.channel_secret,
-  });
+  }));
 
   // 簽章一定要用「這個頻道自己的」secret 驗——用錯頻道的 secret 會全部驗不過，
   // 也不能省略：這是唯一能確認請求真的來自 LINE 的機制。
@@ -601,6 +636,10 @@ async function processLineEvent(
       return;
     }
 
+    // 從這裡開始是客戶用帳號的對話：這一輪送給這位客人的訊息都加自動回覆標籤（<AI客服>）
+    const turn = turnTraceStore.getStore();
+    if (turn) turn.customerLabel = { settings, customerId: userId };
+
     // 3. 關鍵字偵測 (轉真人客服)
     // 圖片沒有文字可以比對關鍵字，userMessage 是固定的「[圖片]」，跳過這一段免得誤觸發。
     const handoverKeywords = isImageMessage ? [] : parseCsvKeywords(settings.handover_keywords);
@@ -874,7 +913,7 @@ async function fetchConversationContext(userId: string, currentMessage: string):
   history: { direction: string; content: string }[];
   recentBooking: any | null;
 }> {
-  const [historyRes, bookingRes] = await Promise.all([
+  const [historyRes, bookingRes, linkedOta] = await Promise.all([
     supabase
       .from('conversations')
       .select('direction, content')
@@ -891,6 +930,8 @@ async function fetchConversationContext(userId: string, currentMessage: string):
       .order('created_at', { ascending: false })
       .limit(1)
       .maybeSingle(),
+    // 第三方平台的訂單沒有官方帳號欄位，上面那個查詢看不到，另外找（見 findLinkedOtaBooking）
+    findLinkedOtaBooking(userId),
   ]);
 
   const rows = (historyRes.data || []).reverse();
@@ -902,7 +943,9 @@ async function fetchConversationContext(userId: string, currentMessage: string):
     if (last.direction === 'inbound' && last.content === currentMessage) rows.pop();
     else break;
   }
-  return { history: rows.slice(-CONVERSATION_HISTORY_LIMIT), recentBooking: bookingRes.data || null };
+  // linked_ota 掛在 recentBooking 上一起傳給 bookingSummaryBlock，不另外改 callGPT／callGemini 的參數
+  const recentBooking = bookingRes.data || linkedOta ? { ...(bookingRes.data || {}), linked_ota: linkedOta } : null;
+  return { history: rows.slice(-CONVERSATION_HISTORY_LIMIT), recentBooking };
 }
 
 // 廠商／團隊內部帳號收到訊息時的處理。
@@ -1112,6 +1155,8 @@ interface BookingSession {
   // 排不出房時問出去的那句「要不要幫您排候補」，答案就等在這裡（見 WaitlistOffer）。客人轉頭
   // 改日期、補資料時會被清掉，不會讓幾天後才突然出現的一句「好」被當成同意候補。
   waitlistOffer?: WaitlistOffer | null;
+  // 詢問日期撞到客人自己的第三方訂單，已經問他「想補充什麼」，下一句話整句轉真人（見 startOtaAmend）。
+  otaAmend?: { bookingId: string } | null;
   updatedAt: number;
 }
 
@@ -1867,6 +1912,115 @@ async function findOverlappingLiveBooking(
   return (data as any[]).reduce((furthest, b) => ((flowStepIndex(b.status) ?? 0) > (flowStepIndex(furthest.status) ?? 0) ? b : furthest));
 }
 
+// ------------------------------------------------------------------------
+// 客人自己在第三方平台（Airbnb／Booking.com／Agoda／Trip）訂的、後台已經把他的 LINE 聯絡人連上的訂單。
+//
+// findOverlappingLiveBooking 看不到這種訂單：第三方匯入的訂單沒有官方帳號（channel_id 是空的），
+// 狀態固定是 external_synced。但房況檢查看得到它佔房——於是客人用 LINE 問自己訂的那幾天，
+// 系統會說「已經被訂滿了／已經被其他客人預訂走了」，話講反了。
+//
+// 碰到這種訂單一律不報價、不排候補：問客人想針對這筆訂單補充或調整什麼，收到後轉真人
+// （房數、價格要跟平台對帳，加人、加訂房間、改日期都由客服判斷要走平台還是直接處理）。
+// 只看還沒退房的；channel_id 有值的話要是這個官方帳號的（LINE user ID 跟著官方帳號綁）。
+// ------------------------------------------------------------------------
+async function findLinkedOtaBooking(lineUserId: string, checkinIso?: string, checkoutIso?: string): Promise<any | null> {
+  let query = supabase
+    .from('bookings')
+    .select('id, order_number, booking_source, checkin_date, checkout_date, headcount, name, nickname, channel_id')
+    .eq('line_user_id', lineUserId)
+    .eq('status', 'external_synced')
+    .gte('checkout_date', dateToIso(taiwanToday()));
+  if (activeChannelId) query = query.or(`channel_id.is.null,channel_id.eq.${activeChannelId}`);
+  if (checkinIso && checkoutIso) query = query.lt('checkin_date', checkoutIso).gt('checkout_date', checkinIso);
+  const { data } = await query.order('checkin_date', { ascending: true }).limit(1);
+  return data?.[0] || null;
+}
+
+function otaBookingDescription(ota: any): string {
+  return [
+    `${otaPlatformLabel(ota.booking_source) || '第三方平台'} 訂單${ota.order_number ? ` ${ota.order_number}` : ''}`,
+    `${toSlashDate(ota.checkin_date)}~${toSlashDate(ota.checkout_date)}`,
+    ota.headcount ? `${ota.headcount} 人` : null,
+  ].filter(Boolean).join('｜');
+}
+
+// 客人的訂房詢問撞到自己的第三方訂單：收掉這次開到一半的詢問單，改問他想補充什麼。
+// 下一句話會被 continueBookingFlow 接住（session.otaAmend），整句轉給真人（finishOtaAmend）。
+async function startOtaAmend(
+  sendReply: (text: string) => Promise<void>,
+  userId: string,
+  nickname: string | null,
+  flowId: string,
+  ota: any,
+  inquiryBookingId: string | null
+) {
+  traceStep(`日期跟客人自己的第三方訂單重疊（${otaBookingDescription(ota)}），不報價，改問要補充什麼`);
+  if (inquiryBookingId) {
+    await saveBookingRooms(inquiryBookingId, []);
+    await supabase.from('bookings').update({ status: 'cancelled', updated_at: new Date().toISOString() }).eq('id', inquiryBookingId);
+    await logSystemOperation({
+      feature: LOG_FEATURES.lineBooking,
+      action: '狀態變更',
+      target: inquiryBookingId,
+      after: { 訂單狀態: 'cancelled', 說明: `詢問日期是客人自己的第三方訂單（${otaBookingDescription(ota)}），改走訂單補充、轉真人` },
+    });
+  }
+  await saveBookingSession(userId, {
+    flowId, stepIndex: 0, collected: {}, bookingId: null, phase: 'in_flow', quote: null, otaAmend: { bookingId: ota.id },
+  });
+  const platform = otaPlatformLabel(ota.booking_source) || '第三方平台';
+  const replyText =
+    `您在 ${platform} 的訂單（${toSlashDate(ota.checkin_date)}~${toSlashDate(ota.checkout_date)}${ota.headcount ? `、${ota.headcount} 人` : ''}）我們有查到喔 😊\n` +
+    '請問這次想針對這筆訂單補充或調整什麼呢？例如加人、加床、加訂房間、改日期、抵達時間或其他需求，直接告訴我，我們會請專人為您處理。';
+  await sendReply(replyText);
+  await logConversation(userId, nickname, 'outbound', replyText, 'system');
+}
+
+// 客人回了想補充的內容：開待人工、通知客服（附訂單資料與需求原文），回一句已轉專人。
+// 只問一次就轉，不讓 AI 去解讀或追問——要改的是平台訂單，判斷交給人。
+async function finishOtaAmend(
+  lineClient: Client,
+  lineEvent: any,
+  settings: any,
+  userId: string,
+  nickname: string | null,
+  userMessage: string,
+  otaBookingId: string,
+  isImage: boolean
+) {
+  const { data: ota } = await supabase
+    .from('bookings')
+    .select('id, order_number, booking_source, checkin_date, checkout_date, headcount, name')
+    .eq('id', otaBookingId)
+    .maybeSingle();
+  const desc = ota ? otaBookingDescription(ota) : '第三方平台訂單（後台已找不到這筆，可能已被平台取消）';
+  traceStep(`收到第三方訂單補充需求，轉真人：${desc}`);
+
+  const { data: existing } = await supabase.from('handover_logs').select('id').eq('line_user_id', userId).eq('status', 'open').limit(1);
+  if (!existing?.length) {
+    await supabase.from('handover_logs').insert({
+      channel_id: activeChannelId,
+      line_user_id: userId,
+      nickname,
+      triggered_keyword: '第三方訂單補充',
+      started_at: new Date().toISOString(),
+      status: 'open',
+    });
+  }
+  await clearBookingSession(userId);
+
+  const platform = ota ? otaPlatformLabel(ota.booking_source) || '第三方平台' : '第三方平台';
+  const replyText = `好的，已收到您的需求 🙏 已請專人為您處理這筆 ${platform} 訂單，會盡快與您聯繫，謝謝您的耐心等候。`;
+  await lineClient.replyMessage(lineEvent.replyToken, { type: 'text', text: replyText });
+  await logConversation(userId, nickname, 'outbound', replyText, 'system');
+
+  await notifyHandover(
+    settings,
+    lineClient,
+    `📝 第三方訂單補充需求：【${ota?.name || nickname || '匿名用戶'}】\n${desc}\n客人需求：${isImage ? '（傳了一張圖片，請到對話紀錄查看）' : userMessage}\n房數與價格請以平台訂單為準，需要時請客人走平台修改。`
+  );
+}
+
 // 把「客人想要的區間」跟「卡住他的那筆訂單的區間」交集，換成客人看得懂的日期文字，
 // 訊息裡才能明確講出「哪一天」被佔用，不是只講一句空泛的「有衝突」。
 function formatOverlapRange(reqStart: string, reqEnd: string, blockStart: string, blockEnd: string): string {
@@ -2337,6 +2491,12 @@ async function continueBookingFlow(
   session: BookingSession,
   isImage = false
 ): Promise<boolean> {
+  // 在等客人說要對第三方訂單補充什麼：這句就是答案，不管流程設定還在不在都直接轉真人
+  if (session.otaAmend?.bookingId) {
+    await finishOtaAmend(lineClient, lineEvent, settings, userId, nickname, userMessage, session.otaAmend.bookingId, isImage);
+    return true;
+  }
+
   const flow = await fetchFlowById(session.flowId);
   if (!flow) {
     await handoverBrokenFlowSession(lineClient, lineEvent, settings, userId, nickname);
@@ -2797,6 +2957,15 @@ async function finishBookingFlow(
       }
       return;
     }
+  }
+
+  // 日期撞到客人自己的第三方平台訂單（後台已連結他的 LINE）：那筆會在下面的房況檢查裡佔房，
+  // 不先攔下來的話，客人會被告知他自己的訂單「已經被訂滿了，要不要排候補」。改問要補充什麼、轉真人。
+  // 加訂房間也一樣不報價——第三方訂單要跟平台對帳，由客服決定怎麼處理。
+  const linkedOta = isRetry ? null : await findLinkedOtaBooking(userId, checkinIso, checkoutIso);
+  if (linkedOta) {
+    await startOtaAmend(sendReply, userId, nickname, flow.id, linkedOta, bookingId);
+    return;
   }
 
   try {
@@ -3798,7 +3967,7 @@ export const quoteFlowDeps = {
 };
 
 // 情境測試用的出口：只在測試 harness 匹配。
-export const __quoteFlowTesting = { handleQuoteConversation, tryStartQuoteFromCompleteInfo, extractStepFieldsWithoutAi, runTurn, takeTurnReminder, processLineEvent, setActiveChannelId: (id: string | null) => { activeChannelId = id; } };
+export const __quoteFlowTesting = { handleQuoteConversation, tryStartQuoteFromCompleteInfo, extractStepFieldsWithoutAi, runTurn, takeTurnReminder, processLineEvent, withCustomerLabels, continueBookingFlow, findLinkedOtaBooking, bookingSummaryBlock, setActiveChannelId: (id: string | null) => { activeChannelId = id; } };
 
 // ------------------------------------------------------------------------
 // 流程測試模擬器（V2 §36）：後台「對話流程」頁輸入一句話，看系統會判成什麼意圖、抓到哪些欄位。
@@ -3922,6 +4091,17 @@ async function confirmQuote(
     );
   } catch (e: any) {
     console.error('[Booking] conflict check failed:', e.message);
+  }
+
+  // 擋住他的是他自己的第三方訂單（報價之後才同步進來、或後台剛把 LINE 聯絡人連上）：
+  // 不能講「被其他客人預訂走了」，改問要補充什麼、轉真人。
+  const ownOta = hasConflict ? await findLinkedOtaBooking(userId, booking.checkin_date, booking.checkout_date) : null;
+  if (ownOta) {
+    await startOtaAmend(
+      (text) => lineClient.replyMessage(lineEvent.replyToken, { type: 'text', text }).then(() => {}),
+      userId, nickname, session.flowId, ownOta, booking.id,
+    );
+    return true;
   }
 
   if (hasConflict) {
@@ -4190,11 +4370,10 @@ async function attemptWaitlistRetry(booking: any, settings: any, lineClient: Cli
     await supabase.from('bookings').update({ waitlist_blocked_by: null, updated_at: new Date().toISOString() }).eq('id', booking.id);
     await notifyWaitlistGiveUp(lineClient, settings, booking, '重新試算後這個時段仍然排不出房或有衝突');
     try {
-      await lineClient.pushMessage(booking.line_user_id, {
-        type: 'text',
-        text: '不好意思，重新為您確認後，這個時段目前仍無法安排，已經請真人客服為您確認實際空房狀況，我們會盡快與您聯繫 🙏',
-      });
-      await logConversation(booking.line_user_id, booking.nickname, 'outbound', '（候補重試仍無法安排，已轉真人）', 'system', booking.channel_id);
+      const text = '不好意思，重新為您確認後，這個時段目前仍無法安排，已經請真人客服為您確認實際空房狀況，我們會盡快與您聯繫 🙏';
+      await lineClient.pushMessage(booking.line_user_id, { type: 'text', text });
+      // 紀錄寫客人實際收到的原文（含 <AI客服> 標籤），以前寫的是「（候補重試仍無法安排…）」摘要
+      await logConversation(booking.line_user_id, booking.nickname, 'outbound', text, 'system', booking.channel_id);
     } catch {}
     return `${label}：候補重試仍無法安排，已轉真人`;
   }
@@ -4211,7 +4390,7 @@ export async function processWaitlist(): Promise<{ ok: boolean; summary: string 
 
   const customerChannel = await resolveChannel(undefined);
   if (!customerChannel?.channel_access_token) return { ok: false, summary: '找不到客戶用官方帳號憑證，無法推播候補結果' };
-  const lineClient = new Client({ channelAccessToken: customerChannel.channel_access_token, channelSecret: customerChannel.channel_secret });
+  const lineClient = withCustomerLabels(new Client({ channelAccessToken: customerChannel.channel_access_token, channelSecret: customerChannel.channel_secret }));
 
   const { data: waiting, error } = await supabase
     .from('bookings')
@@ -4237,7 +4416,12 @@ export async function processWaitlist(): Promise<{ ok: boolean; summary: string 
   try {
     for (const booking of ready) {
       try {
-        results.push(await attemptWaitlistRetry(booking, settings, lineClient));
+        // 每筆候補各自一個 turn context：推給這位客人的新報價／通知要加自動回覆標籤，對話紀錄也一樣
+        const trace: TurnTrace = {
+          startedAt: Date.now(), steps: [], data: {}, errors: [], inbound: null, reminder: null,
+          customerLabel: booking.line_user_id ? { settings, customerId: booking.line_user_id } : null,
+        };
+        results.push(await turnTraceStore.run(trace, () => attemptWaitlistRetry(booking, settings, lineClient)));
       } catch (e: any) {
         results.push(`${booking.order_number || booking.id}：候補重試發生未預期錯誤（${e.message}）`);
       }
@@ -4358,8 +4542,24 @@ function bookingSummaryBlock(recentBooking: any | null | undefined): string {
     recentBooking.total_amount != null ? `總價 NT$${recentBooking.total_amount}` : null,
     recentBooking.status ? `狀態 ${bookingStatusLabel(recentBooking.status)}` : null,
   ].filter(Boolean).join('、');
-  if (!parts) return '';
-  return `這位客人最近一筆詢問／訂單資料（僅供回答問題時參考背景，不代表要重新確認或重新計價；「這次安排的房間」只是這筆報價配到的房間，不是民宿全部的房間，客人問有哪些房型時請看下面的房間清單）：${parts}\n\n`;
+  const ota = recentBooking.linked_ota ? linkedOtaBlock(recentBooking.linked_ota) : '';
+  if (!parts) return ota;
+  return ota + `這位客人最近一筆詢問／訂單資料（僅供回答問題時參考背景，不代表要重新確認或重新計價；「這次安排的房間」只是這筆報價配到的房間，不是民宿全部的房間，客人問有哪些房型時請看下面的房間清單）：${parts}\n\n`;
+}
+
+// 客人自己的第三方平台訂單（後台已連結他的 LINE）。AI 要知道這是他的訂單，不能說被別人訂走；
+// 要改這筆訂單的事（加人、加床、加訂房間、改日期、取消…）不能自己答應或報價，回一句會請專人處理
+// 並加上「需專人」標記——標記會開待人工紀錄、通知客服（見 flagAiNeedsHuman）。一般問題照常回答。
+function linkedOtaBlock(ota: any): string {
+  const platform = otaPlatformLabel(ota.booking_source) || '第三方平台';
+  const detail = [
+    ota.order_number ? `訂單編號 ${ota.order_number}` : null,
+    `入住 ${ota.checkin_date} 至 ${ota.checkout_date}`,
+    ota.headcount ? `人數 ${ota.headcount}` : null,
+  ].filter(Boolean).join('、');
+  return `這位客人有一筆在 ${platform} 訂的訂單，是他本人的訂單（不是別人的）：${detail}。` +
+    `客人想針對這筆訂單加人、加床、加訂房間、改日期、取消或做其他更動時，不要答應、不要報價，也不要說房間已被別人預訂，` +
+    `請回覆「這部分會請專人為您確認處理，稍後由專人回覆您 🙏」，並在句尾加上 ${NEEDS_HUMAN_MARKER}。停車、早餐、入住時間這類一般問題照常回答。\n\n`;
 }
 
 // OpenAI Responses API（GPT-5 系列走這個）的回應裡，文字藏在 output 陣列的 message 項目底下：

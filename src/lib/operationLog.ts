@@ -123,6 +123,8 @@ export const FIELD_LABELS: Record<string, string> = {
   system_prompt: 'AI 系統指令',
   handover_keywords: '真人客服關鍵字',
   ai_ignore_keywords: 'AI 忽略關鍵字',
+  ai_reply_label_enabled: '自動回覆標籤開關',
+  ai_reply_label: '自動回覆標籤文字',
   agent_user_ids: '客服帳號',
   handover_timeout_minutes: '真人接手逾時（分鐘）',
 };

@@ -11,6 +11,7 @@ import { classifyOtaEvent } from '../../src/lib/otaEventFilter';
 import { writeOperationLog, withErrorLogging, LOG_FEATURES, SYSTEM_ACTOR } from '../../src/lib/operationLog';
 import { requirePermission } from '../../src/lib/requireRole';
 import { isLineUserId, lineErrorDetail } from '../../src/lib/lineErrors';
+import { withAiReplyLabel } from '../../src/lib/aiReplyLabel';
 import { processWaitlist } from './line-webhook';
 
 // ========================================================================
@@ -729,7 +730,8 @@ async function pushToCustomersWithTemplate(
       ...buildMergeFields(variables, { booking: b, customer: { nickname: b.nickname, line_user_id: b.line_user_id }, settings }),
       ...(extraFields ? extraFields(b) : {}),
     };
-    const text = mergeTemplate(templateBody, fields);
+    // 排程自動發給客人的通知（入住通知、尾款提醒…）一樣加自動回覆標籤（<AI客服>）
+    const text = withAiReplyLabel(mergeTemplate(templateBody, fields), settings);
     try {
       await client.pushMessage(b.line_user_id, { type: 'text', text });
       pushed++;
