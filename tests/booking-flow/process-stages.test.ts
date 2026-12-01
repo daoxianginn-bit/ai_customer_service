@@ -1,6 +1,6 @@
 // 訂單處理（人工關卡工作台）：關卡定義要跟狀態機與權限目錄一致，加上排序／時間窗／範本挑選的純函式。
 import {
-  STAGES, damageSummary, defaultTemplateFor, groupsOf, mergeTemplate, sortQueue, stageByKey, stagesForStatus, stageUsesWindow, withinCheckinWindow,
+  STAGES, damageSummary, defaultTemplateFor, groupsOf, mergeTemplate, sortQueue, stageByKey, stagesForStatus, withinCheckinWindow, DEFAULT_WINDOW_DAYS, WINDOW_OPTIONS,
 } from '../../src/features/process/processStages';
 import { CHECKIN_PASSWORD_STATUSES, MANUAL_ACTION_STATUSES, nextFlowStatus } from '../../src/lib/bookingStatus';
 import { PERMISSION_CATALOG, ROLE_TEMPLATES, withDependencies } from '../../src/app/permissions';
@@ -66,7 +66,7 @@ t('第三方平台訂單的布巾只走這一關（洗滌清單不收它，免�
 t('這一關不推進狀態（補資料不該改訂單流程）', backfill.nextStatus === null && backfill.confirmAdvances === false);
 t('這一關不發客人通知', backfill.templateTitle === null);
 t('權限跟洗滌清單同一個（都是房務）', backfill.permission === stage('linen').permission);
-t('不吃入住時間窗（住完的也要補）', !stageUsesWindow(backfill));
+t('住完的訂單在任何入住日時間窗都列得出來（住完的也要補）', withinCheckinWindow({ id: 'x', status: 'completed', checkin_date: '2026-01-01' } as any, 3, new Date('2026-09-16T08:00:00')));
 // ---- 歷史訂單（資料補登）
 const history = stage('history');
 t('歷史訂單不看狀態，只看「已退房且真的住過」的旗標',
@@ -79,7 +79,6 @@ t('不開放房間與入住密碼（房間影響撞期判斷、密碼退房後�
 t('房況欄位另外要求自己的權限，不會被布巾權限帶進來',
   history.fieldPermissions?.damage === 'booking.room_check');
 t('不推進狀態、也不發客人通知', history.nextStatus === null && history.confirmAdvances === false && history.templateTitle === null);
-t('不吃入住日時間窗（它收的本來就是過去的訂單）', !stageUsesWindow(history));
 
 // ---- 入住準備：已預定 ~ 入住中都能備料
 //
@@ -107,10 +106,13 @@ t('可填密碼的狀態＝入住密碼那一關收的狀態',
   [...CHECKIN_PASSWORD_STATUSES].sort().join() === stage('checkin_password').statuses.slice().sort().join(),
   { 密碼欄位: CHECKIN_PASSWORD_STATUSES, 關卡: stage('checkin_password').statuses });
 
-// ---- 入住準備的時間窗
+// ---- 入住日快速過濾（整頁所有關卡共用）
 const bk = (checkin: string) => ({ id: 'x', status: 'awaiting_checkin', checkin_date: checkin }) as any;
 const today = new Date('2026-09-16T08:00:00');
-t('只有入住準備用時間窗', STAGES.filter(stageUsesWindow).map((s) => s.key).sort().join() === 'checkin_password,linen');
+t('選項是 3／7／14 天內與全部', WINDOW_OPTIONS.join() === '3,7,14,0');
+t('預設「全部」：會計的訂金入款不能因為入住日還遠就被藏起來', DEFAULT_WINDOW_DAYS === 0);
+t('3 天內：第 3 天以後入住的不列', withinCheckinWindow(bk('2026-09-18'), 3, today) && !withinCheckinWindow(bk('2026-09-19'), 3, today));
+t('7 天內：第 7 天以後入住的不列', withinCheckinWindow(bk('2026-09-22'), 7, today) && !withinCheckinWindow(bk('2026-09-23'), 7, today));
 t('14 天內的算在內、第 20 天的不算', withinCheckinWindow(bk('2026-09-29'), 14, today) && !withinCheckinWindow(bk('2026-10-06'), 14, today));
 t('今天入住、昨天就入住（入住中）都算在內', withinCheckinWindow(bk('2026-09-16'), 3, today) && withinCheckinWindow(bk('2026-09-10'), 3, today));
 t('選「全部」時不過濾', withinCheckinWindow(bk('2027-01-01'), 0, today));

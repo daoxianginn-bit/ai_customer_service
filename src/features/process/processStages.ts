@@ -201,10 +201,15 @@ export const stageApplies = (stage: StageDef, b: BookingRow) => stage.statuses.i
 export const stagesForStatus = (status: string) => STAGES.filter((s) => s.statuses.includes(status));
 export const groupsOf = (stages: StageDef[]): StageGroup[] => (['payment', 'checkin', 'checkout', 'backfill'] as StageGroup[]).filter((g) => stages.some((s) => s.group === g));
 
-/** 只有「入住準備」需要時間窗：太遠的訂單現在準備也沒意義 */
+/**
+ * 頁面最上方的「入住日」快速過濾，套用到訂單處理的所有關卡（款項、入住準備、退房檢查、資料補登）。
+ *
+ * 以前只套在「入住準備」，其他組按了沒反應。預設「全部」：會計的訂金入款不能因為入住日還遠
+ * 就被藏起來——待確認的單沒人核對，會被「訂單自動取消」排程當成未付款取消掉。
+ * 入住日已經過了的（入住中、待退押金、歷史訂單）一律算在任何時間窗內，那些都是現在就要處理的。
+ */
 export const WINDOW_OPTIONS = [3, 7, 14, 0] as const; // 0＝全部
-export const DEFAULT_WINDOW_DAYS = 14;
-export const stageUsesWindow = (stage: StageDef) => stage.group === 'checkin';
+export const DEFAULT_WINDOW_DAYS = 0;
 
 /** 入住日在今天起 days 天內（含已經入住中的）。days<=0＝不限 */
 export function withinCheckinWindow(b: BookingRow, days: number, today = new Date()): boolean {

@@ -16,7 +16,7 @@ import { useConfirm } from '../../components/ui-mui/ConfirmDialogProvider';
 import type { BookingRow } from '../booking/bookingQueries';
 import {
   DEFAULT_WINDOW_DAYS, GROUP_HINTS, GROUP_LABELS, STAGES, WINDOW_OPTIONS, damageSummary, fetchQueues, fetchStageTemplates, fetchTemplates,
-  groupsOf, resendLaundry, saveStageTemplates, sortQueue, stageApplies, stageByKey, stageUsesWindow, withinCheckinWindow,
+  groupsOf, resendLaundry, saveStageTemplates, sortQueue, stageApplies, stageByKey, withinCheckinWindow,
   type MessageTemplate, type QueueData, type StageAction, type StageDef, type StageGroup, type StageKey,
 } from './processQueries';
 import StagePanel from './StagePanel';
@@ -32,6 +32,7 @@ import NotifyDialog from './NotifyDialog';
 // ========================================================================
 
 const POLL_MS = 30_000;
+const WINDOW_STORAGE_KEY = 'process.checkinWindowDays';
 
 function StageButton({ stage, onClick, size = 'small', fullWidth }: { stage: StageDef; onClick: () => void; size?: 'small' | 'medium'; fullWidth?: boolean }) {
   return (
@@ -138,7 +139,17 @@ export default function ProcessPage() {
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [filter, setFilter] = useState<Partial<Record<StageGroup, StageKey | 'all'>>>({});
-  const [windowDays, setWindowDays] = useState<number>(DEFAULT_WINDOW_DAYS);
+  // 入住日快速過濾（套用到所有關卡）。記住這個人上次選的，房務習慣看 14 天、會計習慣看全部，各自不用每次重選。
+  const [windowDays, setWindowDaysState] = useState<number>(() => {
+    try {
+      const raw = localStorage.getItem(WINDOW_STORAGE_KEY);
+      return raw !== null && (WINDOW_OPTIONS as readonly number[]).includes(Number(raw)) ? Number(raw) : DEFAULT_WINDOW_DAYS;
+    } catch { return DEFAULT_WINDOW_DAYS; }
+  });
+  const setWindowDays = (d: number) => {
+    setWindowDaysState(d);
+    try { localStorage.setItem(WINDOW_STORAGE_KEY, String(d)); } catch { /* 無痕模式等存不了就算了 */ }
+  };
   const [panel, setPanel] = useState<{ booking: BookingRow; stage: StageDef } | null>(null);
   const [notify, setNotify] = useState<{ booking: BookingRow; stage: StageDef } | null>(null);
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -173,7 +184,7 @@ export default function ProcessPage() {
     load(true);
   };
 
-  const bookingsFor = (stage: StageDef) => data.bookings.filter((b) => stageApplies(stage, b) && (!stageUsesWindow(stage) || withinCheckinWindow(b, windowDays)));
+  const bookingsFor = (stage: StageDef) => data.bookings.filter((b) => stageApplies(stage, b) && withinCheckinWindow(b, windowDays));
   const rowsFor = (group: StageGroup) => {
     const active = filter[group] || 'all';
     return myStages.filter((s) => s.group === group && (active === 'all' || s.key === active))
@@ -275,7 +286,7 @@ export default function ProcessPage() {
   };
 
   const renderRecent = (group: StageGroup) => {
-    const items = data.recent.filter((r) => myStages.some((s) => s.key === r.action.stage && s.group === group));
+    const items = data.recent.filter((r) => myStages.some((s) => s.key === r.action.stage && s.group === group) && withinCheckinWindow(r.booking, windowDays));
     if (!items.length) return null;
     return (
       <Accordion disableGutters variant="outlined" sx={{ mt: 1.5, '&:before': { display: 'none' } }}>
@@ -323,10 +334,13 @@ export default function ProcessPage() {
 
   const windowChips = (
     <Stack direction="row" spacing={0.75} alignItems="center" flexWrap="wrap" useFlexGap>
-      <Typography variant="caption" color="text.secondary">入住日</Typography>
+      <Typography variant="body2" color="text.secondary" sx={{ mr: 0.5 }}>入住日</Typography>
       {WINDOW_OPTIONS.map((d) => (
-        <Chip key={d} size="small" label={d === 0 ? '全部' : `${d} 天內`} variant={windowDays === d ? 'filled' : 'outlined'} color={windowDays === d ? 'primary' : 'default'} onClick={() => setWindowDays(d)} />
+        <Chip key={d} label={d === 0 ? '全部' : `${d} 天內`} variant={windowDays === d ? 'filled' : 'outlined'} color={windowDays === d ? 'primary' : 'default'} onClick={() => setWindowDays(d)} />
       ))}
+      {windowDays > 0 && (
+        <Typography variant="caption" color="text.secondary" sx={{ ml: 0.5 }}>只列入住日在 {windowDays} 天內的訂單（已入住、已退房的照常列出）</Typography>
+      )}
     </Stack>
   );
 
@@ -350,6 +364,9 @@ export default function ProcessPage() {
         </Stack>}
       />
 
+      {/* 入住日快速過濾：套用到下面所有關卡 */}
+      <Paper variant="outlined" sx={{ px: 1.5, py: 1, mb: 2.5 }}>{windowChips}</Paper>
+
       <Stack spacing={4}>
         {myGroups.map((group) => (
           <Box key={group}>
@@ -359,7 +376,6 @@ export default function ProcessPage() {
                 {group === 'checkin' && canLaundry && <Button size="small" variant="outlined" startIcon={<Shirt size={14} />} onClick={doResendLaundry} disabled={resending}>{resending ? '重發中…' : '重發今日洗滌單'}</Button>}
               </Stack>
               <Stack direction={isMobile ? 'column' : 'row'} spacing={1.5} alignItems={isMobile ? 'stretch' : 'center'}>
-                {group === 'checkin' && windowChips}
                 {filterChips(group)}
               </Stack>
             </Stack>
