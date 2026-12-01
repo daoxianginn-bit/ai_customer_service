@@ -28,6 +28,7 @@ import { deleteBooking, deleteBookings } from './bookingActions';
 import BookingEditDialog from './BookingEditDialog';
 import BatchCreateDialog from './BatchCreateDialog';
 import AdvanceStatusDialog from './AdvanceStatusDialog';
+import { FAB_BOTTOM } from '../../app/badgeInsets';
 
 // ========================================================================
 // 訂單列表（V2 §20–21、§101、§143）。
@@ -557,7 +558,7 @@ export default function BookingListPage() {
       {/* 手機：主要操作固定右下（§15 Mobile） */}
       {isMobile && (
         <Can permission="booking.create">
-          <Box sx={{ position: 'fixed', right: 16, bottom: 16, zIndex: (t) => t.zIndex.speedDial }}>
+          <Box sx={{ position: 'fixed', right: 16, bottom: FAB_BOTTOM, zIndex: (t) => t.zIndex.speedDial }}>
             <Button variant="contained" startIcon={<Plus size={16} />} onClick={openNew} sx={{ boxShadow: 3, borderRadius: 999, px: 2.5 }}>新增訂單</Button>
           </Box>
         </Can>

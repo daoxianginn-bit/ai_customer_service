@@ -13,6 +13,7 @@ import { hasPermission, hasAnyPermission, WRITE_PERMISSIONS } from '../app/permi
 import { navigation, resolveNav, type NavItem } from '../app/navigation';
 import { layout as L } from '../app/tokens';
 import { useBreakpoint } from '../app/useBreakpoint';
+import { PAGE_BOTTOM_RESERVE } from '../app/badgeInsets';
 
 // ========================================================================
 // 全域外殼（V2 §8–11）：側欄 + 頂欄 + 內容區。
@@ -268,7 +269,7 @@ function AppLayoutInner() {
             <Typography fontSize={13}>目前是唯讀模式，可以查看資料但無法新增或修改。需要調整權限請聯繫管理員。</Typography>
           </Box>
         )}
-        <Box sx={{ p: { xs: 1.5, md: 2.5, lg: 3 }, flex: 1, minWidth: 0 }}>
+        <Box sx={{ p: { xs: 1.5, md: 2.5, lg: 3 }, pb: { xs: `${12 + PAGE_BOTTOM_RESERVE}px`, md: `${20 + PAGE_BOTTOM_RESERVE}px`, lg: `${24 + PAGE_BOTTOM_RESERVE}px` }, flex: 1, minWidth: 0 }}>
           <Outlet />
         </Box>
       </Box>

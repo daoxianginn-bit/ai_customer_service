@@ -6,6 +6,7 @@ import { useSnackbar } from 'notistack';
 import { Save } from 'lucide-react';
 import { useBreakpoint } from '../../app/useBreakpoint';
 import PageHeaderV2 from './PageHeaderV2';
+import { bottomBarInsetSx } from '../../app/badgeInsets';
 
 // ========================================================================
 // 設定頁外殼（V2 §81–82 Save Pattern）。
@@ -66,7 +67,7 @@ export default function SettingsShell({ loading, loadError, onRetry, dirty, savi
           sx={{
             position: 'fixed', left: { xs: 0, lg: 'var(--sidebar-offset, 0px)' }, right: 0, bottom: 0, zIndex: (t) => t.zIndex.appBar,
             bgcolor: 'background.paper', borderTop: '1px solid', borderColor: 'divider',
-            px: { xs: 1.5, md: 3 }, py: 1.5, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 2,
+            px: { xs: 1.5, md: 3 }, py: 1.5, ...bottomBarInsetSx, display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: 2,
             boxShadow: '0 -4px 12px rgba(16,24,40,.06)',
           }}
         >

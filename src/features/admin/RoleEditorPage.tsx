@@ -18,6 +18,7 @@ import { useConfirm } from '../../components/ui-mui/ConfirmDialogProvider';
 import PermissionMatrix, { groupByModule, riskCounts } from './PermissionMatrix';
 import { LegacyDbAlert } from './RolesPage';
 import { fetchGrantable, fetchRbacLogs, fetchRoleUsers, fetchRoles, rolesAdmin, type ChangeLogRow, type RoleRecord, type UserRecord } from './rbacQueries';
+import { bottomBarInsetSx } from '../../app/badgeInsets';
 
 // ========================================================================
 // 角色編輯器（權限管理 V2 §16–26、§55）。
@@ -353,7 +354,7 @@ export default function RoleEditorPage() {
           </Stack>
         )}
 
-        <Box sx={{ position: 'fixed', left: { xs: 0, lg: 'var(--sidebar-offset, 0px)' }, right: 0, bottom: 0, zIndex: (t) => t.zIndex.appBar, bgcolor: 'background.paper', borderTop: '1px solid', borderColor: 'divider', px: { xs: 1.5, md: 3 }, py: 1.5, display: 'flex', alignItems: 'center', gap: 2, boxShadow: '0 -4px 12px rgba(16,24,40,.06)' }}>
+        <Box sx={{ position: 'fixed', left: { xs: 0, lg: 'var(--sidebar-offset, 0px)' }, right: 0, bottom: 0, zIndex: (t) => t.zIndex.appBar, bgcolor: 'background.paper', borderTop: '1px solid', borderColor: 'divider', px: { xs: 1.5, md: 3 }, py: 1.5, ...bottomBarInsetSx, display: 'flex', alignItems: 'center', gap: 2, boxShadow: '0 -4px 12px rgba(16,24,40,.06)' }}>
           {step === 1 && <SummaryPanel selected={selected} baseline={null} userCount={null} compact />}
           <Stack direction="row" spacing={1} sx={{ ml: 'auto' }}>
             {step > 0 && <Button variant="outlined" onClick={() => setStep((s) => s - 1)} disabled={saving}>上一步</Button>}
@@ -442,7 +443,7 @@ export default function RoleEditorPage() {
       {body}
 
       {dirty && canManage && (
-        <Box sx={{ position: 'fixed', left: { xs: 0, lg: 'var(--sidebar-offset, 0px)' }, right: 0, bottom: 0, zIndex: (t) => t.zIndex.appBar, bgcolor: 'background.paper', borderTop: '1px solid', borderColor: 'divider', px: { xs: 1.5, md: 3 }, py: 1.5, display: 'flex', alignItems: 'center', gap: 2, boxShadow: '0 -4px 12px rgba(16,24,40,.06)' }}>
+        <Box sx={{ position: 'fixed', left: { xs: 0, lg: 'var(--sidebar-offset, 0px)' }, right: 0, bottom: 0, zIndex: (t) => t.zIndex.appBar, bgcolor: 'background.paper', borderTop: '1px solid', borderColor: 'divider', px: { xs: 1.5, md: 3 }, py: 1.5, ...bottomBarInsetSx, display: 'flex', alignItems: 'center', gap: 2, boxShadow: '0 -4px 12px rgba(16,24,40,.06)' }}>
           <Box sx={{ minWidth: 0 }}>
             {!isMobile && <Typography variant="body2" fontWeight={600}>尚有未儲存變更</Typography>}
             <SummaryPanel selected={selected} baseline={baseline} userCount={null} compact />

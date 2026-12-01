@@ -25,6 +25,7 @@ import { deleteBooking } from './bookingActions';
 import BookingEditDialog from './BookingEditDialog';
 import AdvanceStatusDialog from './AdvanceStatusDialog';
 import ExtraChargesSection from './ExtraChargesSection';
+import { bottomBarInsetSx } from '../../app/badgeInsets';
 
 // ========================================================================
 // 訂單詳情（V2 §22–24）。列表點一列進來；回答「這張單現在在哪、下一步要做什麼、錢收到哪」。
@@ -400,7 +401,7 @@ export default function BookingDetailPage() {
 
       {/* 手機：主要操作固定底部（§15 Mobile） */}
       {isMobile && primaryAction && (
-        <Paper elevation={8} square sx={{ position: 'fixed', left: 0, right: 0, bottom: 0, p: 1.5, zIndex: (t) => t.zIndex.appBar, borderTop: '1px solid', borderColor: 'divider' }}>
+        <Paper elevation={8} square sx={{ position: 'fixed', left: 0, right: 0, bottom: 0, p: 1.5, ...bottomBarInsetSx, zIndex: (t) => t.zIndex.appBar, borderTop: '1px solid', borderColor: 'divider' }}>
           {primaryAction}
         </Paper>
       )}
