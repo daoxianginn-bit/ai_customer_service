@@ -1,5 +1,5 @@
 import { supabase } from '../../lib/supabase';
-import { MANUAL_ACTION_STATUSES, OCCUPYING_STATUSES } from '../../lib/bookingStatus';
+import { MANUAL_ACTION_STATUSES, OCCUPYING_STATUSES, UNRESERVED_WITH_DATES_STATUSES } from '../../lib/bookingStatus';
 import type { LinenItem, LinenUsageRow, RoomLinenDefault } from '../../lib/linenCost';
 import type { RoomOption } from '../../lib/rooms';
 import { addDaysIso, todayIso } from '../../lib/format';
@@ -74,13 +74,25 @@ export interface BookingRow {
 export type BookingQuickView = 'all' | 'manual' | 'upcoming' | 'staying' | 'completed' | 'cancelled' | 'ota';
 
 export const QUICK_VIEW_OPTIONS: { value: BookingQuickView; label: string; hint: string }[] = [
-  { value: 'all', label: '全部', hint: '不含已取消' },
+  { value: 'all', label: '全部', hint: '實際訂單，不含已取消；報價中（待報價、待預定）列在下方另一區' },
   { value: 'manual', label: '待處理', hint: '卡在人工關卡的訂單：待確認、待收尾款、押金處理、待人工確認、待退款' },
   { value: 'upcoming', label: '即將入住', hint: '未來 7 天內入住、且已鎖房的訂單' },
   { value: 'staying', label: '住宿中', hint: '目前入住中' },
   { value: 'completed', label: '已完成', hint: '押金已處理、結案' },
   { value: 'cancelled', label: '已取消', hint: '含待退款、已退款' },
   { value: 'ota', label: 'OTA', hint: '從 Airbnb／Booking 等平台同步進來的訂單' },
+];
+
+/**
+ * 清單排序。在資料庫端排（有分頁，前端只排一頁會排錯），所以快速檢視、關鍵字、日期篩選之後
+ * 的結果一樣照這個順序。入住日相同（或同一天多筆）再用建立時間新→舊排，順序才穩定。
+ */
+export type BookingSort = 'checkin_desc' | 'checkin_asc' | 'created_desc';
+export const DEFAULT_BOOKING_SORT: BookingSort = 'checkin_desc';
+export const BOOKING_SORT_OPTIONS: { value: BookingSort; label: string }[] = [
+  { value: 'checkin_desc', label: '入住日：新 → 舊' },
+  { value: 'checkin_asc', label: '入住日：舊 → 新' },
+  { value: 'created_desc', label: '建立時間：新 → 舊' },
 ];
 
 export interface BookingFilters {
@@ -90,9 +102,41 @@ export interface BookingFilters {
   status: string;
   roomType: string;
   view: BookingQuickView;
+  sort: BookingSort;
 }
 
-export const EMPTY_FILTERS: BookingFilters = { keyword: '', startDate: '', endDate: '', status: '', roomType: '', view: 'all' };
+export const EMPTY_FILTERS: BookingFilters = { keyword: '', startDate: '', endDate: '', status: '', roomType: '', view: 'all', sort: DEFAULT_BOOKING_SORT };
+
+/**
+ * 報價階段（待報價、待預定）：客人還沒說要訂、房間也沒鎖，不是實際訂單。
+ * 訂單頁的預設「全部」把它們從上方清單拿掉，另外列在下方的「報價中」區塊（listQuoteBookings）。
+ */
+export const QUOTE_STAGE_STATUSES = UNRESERVED_WITH_DATES_STATUSES;
+
+/** 上方清單與下方報價區塊共用的條件：入住日期、房型、關鍵字、排序、分頁。 */
+function applyCommonFilters(query: any, f: BookingFilters, pageIndex: number, pageSize: number) {
+  // 沒有入住日的單（還在問價、日期沒填）不論升降冪都排最後
+  if (f.sort === 'created_desc') {
+    query = query.order('created_at', { ascending: false });
+  } else {
+    query = query
+      .order('checkin_date', { ascending: f.sort === 'checkin_asc', nullsFirst: false })
+      .order('created_at', { ascending: false });
+  }
+  query = query.range(pageIndex * pageSize, pageIndex * pageSize + pageSize - 1);
+  if (f.startDate) query = query.gte('checkin_date', f.startDate);
+  if (f.endDate) query = query.lte('checkin_date', f.endDate);
+  if (f.roomType === '包棟') query = query.eq('whole_house', true);
+  else if (f.roomType) query = query.ilike('room_type_label', `%${f.roomType}%`);
+  if (f.keyword.trim()) {
+    const kw = f.keyword.trim().replace(/[%,()]/g, '');
+    query = query.or(`name.ilike.%${kw}%,nickname.ilike.%${kw}%,phone.ilike.%${kw}%,order_number.ilike.%${kw}%`);
+  }
+  return query;
+}
+
+/** 下方「報價中」區塊只在預設檢視出現：選了快速檢視或某個狀態，就是要看那一類，不再另外分區。 */
+export const showsQuoteSection = (f: BookingFilters) => f.view === 'all' && !f.status;
 
 /**
  * 訂單清單（分頁）。
@@ -101,16 +145,10 @@ export const EMPTY_FILTERS: BookingFilters = { keyword: '', startDate: '', endDa
  * 對應的本地訂單只會被標記成 cancelled（保留紀錄供查核），不會整筆刪除；如果預設清單還是
  * 照樣顯示，訂單管理看起來就會跟平台實際的訂房狀況對不起來。要看已取消的訂單，
  * 從快速篩選「已取消」或狀態下拉明確篩選即可。
+ * 「全部」也不含報價階段（待報價、待預定），那些列在下方的報價區塊；要只看它們，點狀態「待報價」「待預定」。
  */
 export async function listBookings(pageIndex: number, f: BookingFilters, pageSize = BOOKING_PAGE_SIZE) {
-  let query = supabase
-    .from('bookings')
-    .select('*')
-    .order('created_at', { ascending: false })
-    .range(pageIndex * pageSize, pageIndex * pageSize + pageSize - 1);
-
-  if (f.startDate) query = query.gte('checkin_date', f.startDate);
-  if (f.endDate) query = query.lte('checkin_date', f.endDate);
+  let query = applyCommonFilters(supabase.from('bookings').select('*'), f, pageIndex, pageSize);
 
   // 快速檢視是跨多個狀態的組合，優先於單一狀態篩選（點它就是想一次看完那一類的單）。
   switch (f.view) {
@@ -134,20 +172,23 @@ export async function listBookings(pageIndex: number, f: BookingFilters, pageSiz
       break;
     default:
       if (f.status) query = query.eq('status', f.status);
-      else query = query.neq('status', 'cancelled');
-  }
-
-  if (f.roomType === '包棟') query = query.eq('whole_house', true);
-  else if (f.roomType) query = query.ilike('room_type_label', `%${f.roomType}%`);
-  if (f.keyword.trim()) {
-    const kw = f.keyword.trim().replace(/[%,()]/g, '');
-    query = query.or(`name.ilike.%${kw}%,nickname.ilike.%${kw}%,phone.ilike.%${kw}%,order_number.ilike.%${kw}%`);
+      else query = query.not('status', 'in', `(${['cancelled', ...QUOTE_STAGE_STATUSES].join(',')})`);
   }
 
   const { data, error } = await query;
   if (error) throw error;
   const rows = (data || []) as BookingRow[];
   return { rows, hasMore: rows.length === pageSize };
+}
+
+/** 下方「報價中」區塊：待報價＋待預定，套用同一組篩選與排序，另外帶總筆數給區塊標題。 */
+export async function listQuoteBookings(pageIndex: number, f: BookingFilters, pageSize = BOOKING_PAGE_SIZE) {
+  const query = applyCommonFilters(supabase.from('bookings').select('*', { count: 'exact' }), f, pageIndex, pageSize)
+    .in('status', QUOTE_STAGE_STATUSES);
+  const { data, error, count } = await query;
+  if (error) throw error;
+  const rows = (data || []) as BookingRow[];
+  return { rows, hasMore: rows.length === pageSize, total: count ?? rows.length };
 }
 
 /** 各狀態的即時筆數：輕量查詢（只抓 status 欄位），前端算每個狀態幾筆。 */
