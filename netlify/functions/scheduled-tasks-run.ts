@@ -4,7 +4,7 @@ import { createClient } from '@supabase/supabase-js';
 import { randomUUID, createSign } from 'crypto';
 import { parseCsvKeywords, buildMergeFields, MessageVariable, computeTodayTomorrowFields, laundryItemName, laundryItemFullName } from '../../src/lib/messageVariables';
 import { computeNextRunAt, ScheduleConfig } from '../../src/lib/scheduleRecurrence';
-import { OCCUPYING_STATUSES, BALANCE_PAID_STATUSES, LAUNDRY_SHEET_STATUSES } from '../../src/lib/bookingStatus';
+import { OCCUPYING_STATUSES, BALANCE_PAID_STATUSES, LAUNDRY_SHEET_STATUSES, DEPOSIT_OR_LATER_STATUSES, syncsToGoogleCalendar } from '../../src/lib/bookingStatus';
 import { parseIcsEvents } from '../../src/lib/icsParser';
 import { otaPlatformLabel } from '../../src/lib/otaChannels';
 import { classifyOtaEvent } from '../../src/lib/otaEventFilter';
@@ -1505,7 +1505,7 @@ async function pushBookingsToGoogleCalendar(settings: any): Promise<string> {
 
   const { data: bookings, error: bookingsError } = await supabase
     .from('bookings')
-    .select('id, order_number, name, nickname, checkin_date, checkout_date, headcount, adults, kids, infants, whole_house, room_type_label, status, notes, booking_source, external_channel_id, external_confirmation_code, ota_conflict_detected_at, google_event_id, google_synced_at, updated_at')
+    .select('id, order_number, name, nickname, checkin_date, checkout_date, headcount, adults, kids, infants, whole_house, room_type_label, status, notes, booking_source, line_user_id, external_channel_id, external_confirmation_code, ota_conflict_detected_at, google_event_id, google_synced_at, updated_at')
     .in('status', OCCUPYING_STATUSES)
     .not('checkin_date', 'is', null)
     .not('checkout_date', 'is', null)
@@ -1520,8 +1520,10 @@ async function pushBookingsToGoogleCalendar(settings: any): Promise<string> {
 
   // PostgREST 沒辦法在查詢條件裡比較兩個欄位（updated_at > google_synced_at），改成整批抓回來後
   // 在這裡用 JS 過濾——這個專案的訂單量不大，這樣做比另外寫一個資料庫函式簡單很多。
+  // LINE 訂房要收過訂金（已預定、待收尾款以後）才上行事曆，見 syncsToGoogleCalendar。
   const toPush = (bookings || []).filter(
-    (b: any) => formatChanged || !b.google_synced_at || new Date(b.updated_at).getTime() > new Date(b.google_synced_at).getTime()
+    (b: any) => syncsToGoogleCalendar(b) &&
+      (formatChanged || !b.google_synced_at || new Date(b.updated_at).getTime() > new Date(b.google_synced_at).getTime())
   );
 
   let created = 0;
@@ -1594,13 +1596,22 @@ async function pushBookingsToGoogleCalendar(settings: any): Promise<string> {
     }
   });
 
-  // 先前同步過、但後來離開佔用狀態的訂單（取消/退款等）：把對應的 Google 事件刪掉。
-  const { data: toRemove } = await supabase
-    .from('bookings')
-    .select('id, google_event_id')
-    .not('google_event_id', 'is', null)
-    .not('status', 'in', `(${OCCUPYING_STATUSES.join(',')})`);
-  await runInBatches(toRemove || [], GOOGLE_SYNC_CONCURRENCY, async (b: any) => {
+  // 先前同步過、但現在不該在行事曆上的訂單：離開佔用狀態的（取消/退款等），以及還沒收訂金的
+  // LINE 訂房（這條規則上線前已經推上去的待確認／待人工確認，或從已預定被改回待確認的）。
+  const [{ data: leftOccupying }, { data: lineEarly }] = await Promise.all([
+    supabase
+      .from('bookings')
+      .select('id, google_event_id, status, booking_source, line_user_id')
+      .not('google_event_id', 'is', null)
+      .not('status', 'in', `(${OCCUPYING_STATUSES.join(',')})`),
+    supabase
+      .from('bookings')
+      .select('id, google_event_id, status, booking_source, line_user_id')
+      .not('google_event_id', 'is', null)
+      .in('status', OCCUPYING_STATUSES.filter((s) => !DEPOSIT_OR_LATER_STATUSES.includes(s) && s !== 'external_synced')),
+  ]);
+  const toRemove = [...(leftOccupying || []), ...(lineEarly || [])].filter((b: any) => !syncsToGoogleCalendar(b));
+  await runInBatches(toRemove, GOOGLE_SYNC_CONCURRENCY, async (b: any) => {
     try {
       await deleteGoogleEvent(accessToken, calendarId, b.google_event_id);
       await supabase.from('bookings').update({ google_event_id: null, google_synced_at: null }).eq('id', b.id);

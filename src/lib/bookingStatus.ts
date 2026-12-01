@@ -185,6 +185,24 @@ export const CHECKIN_PASSWORD_STATUSES = [
  */
 export const LAUNDRY_SHEET_STATUSES = ['reserved', 'awaiting_balance', 'awaiting_checkin', 'checked_in', 'external_synced'];
 
+/**
+ * 推送到 Google 行事曆的訂單。
+ *
+ * LINE 訂房（本地訂單、有 LINE 聯絡人）要收過訂金才上行事曆：已預定、待收尾款以後
+ * （DEPOSIT_OR_LATER_STATUSES）。待確認只是客人說要訂、錢還沒核對，常常最後沒匯款被自動取消；
+ * 待人工確認是排不出房、還沒定案的單——這兩種放上行事曆，看行事曆排班備料的人會以為那幾天有客人。
+ * 房間照樣算佔用（OCCUPYING_STATUSES 不變），只是不推到 Google。
+ *
+ * 第三方平台訂單、後台人工建的訂單（沒有 LINE 聯絡人）照舊：佔用中就推。
+ */
+export function isLineBooking(b: { booking_source?: string | null; line_user_id?: string | null; status?: string | null }): boolean {
+  return (b.booking_source || 'direct') === 'direct' && b.status !== 'external_synced' && !!String(b.line_user_id || '').trim();
+}
+export function syncsToGoogleCalendar(b: { booking_source?: string | null; line_user_id?: string | null; status?: string | null }): boolean {
+  if (!OCCUPYING_STATUSES.includes(b.status || '')) return false;
+  return isLineBooking(b) ? DEPOSIT_OR_LATER_STATUSES.includes(b.status || '') : true;
+}
+
 // 訂單管理頁「訂單流程狀態」進度列用的 9 步驟正常流程，依序前進；取消/待退款/已退款/待人工確認
 // 是例外流程，不在這個序列裡（flowStepIndex 對它們回傳 null，畫面上另外用例外樣式呈現，
 // 不會出現在 1~9 的進度點上——這就是「4 已預定下一步可能走 5 待收尾款或 20 取消訂單」

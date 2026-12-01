@@ -2,7 +2,7 @@ import { Handler } from '@netlify/functions';
 import { createClient } from '@supabase/supabase-js';
 import { withErrorLogging, writeOperationLog, LOG_FEATURES } from '../../src/lib/operationLog';
 import { requirePermission } from '../../src/lib/requireRole';
-import { OCCUPYING_STATUSES } from '../../src/lib/bookingStatus';
+import { OCCUPYING_STATUSES, syncsToGoogleCalendar } from '../../src/lib/bookingStatus';
 import {
   getGoogleAccessToken, listGoogleEvents, deleteGoogleEvent,
   syncCalendars, type GoogleCalendarEvent,
@@ -130,7 +130,7 @@ async function audit(): Promise<{
   const graceCutoff = new Date(now - SYNC_GRACE_MINUTES * 60000).toISOString();
   const { data: shouldExist } = await supabase
     .from('bookings')
-    .select('id, order_number, name, checkin_date, checkout_date, status, google_event_id, updated_at')
+    .select('id, order_number, name, checkin_date, checkout_date, status, booking_source, line_user_id, google_event_id, updated_at')
     .in('status', OCCUPYING_STATUSES)
     .not('checkin_date', 'is', null)
     .not('checkout_date', 'is', null)
@@ -138,7 +138,9 @@ async function audit(): Promise<{
     .lte('checkin_date', rangeTo)
     .lt('updated_at', graceCutoff);
 
+  // 還沒收訂金的 LINE 訂房本來就不推（見 syncsToGoogleCalendar），不算缺漏
   const missing: MissingBooking[] = (shouldExist || [])
+    .filter((b: any) => syncsToGoogleCalendar(b))
     .filter((b: any) => !b.google_event_id || !liveEventIds.has(b.google_event_id))
     .map((b: any) => ({
       bookingId: b.id,
